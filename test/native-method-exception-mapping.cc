@@ -1,6 +1,6 @@
 #include <assert.h>
 #include <exception>
-#include <jnitl.h>
+#include <jnitl/std.h>
 #include <new>
 #include <stdexcept>
 #include <stdlib.h>
