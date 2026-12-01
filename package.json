@@ -1,6 +1,10 @@
 {
   "private": true,
   "name": "libjnitl",
+  "scripts": {
+    "format": "prettier --write .",
+    "lint": "prettier --check ."
+  },
   "repository": {
     "type": "git",
     "url": "git+https://github.com/holepunchto/libjnitl.git"
@@ -13,6 +17,10 @@
   "homepage": "https://github.com/holepunchto/libjnitl#readme",
   "devDependencies": {
     "cmake-fetch": "^1.4.1",
-    "cmake-java": "^0.1.2"
+    "cmake-java": "^0.1.2",
+    "cmake-prelude": "^0.1.16",
+    "cmake-test": "^0.1.7",
+    "prettier": "^3.8.3",
+    "prettier-config-holepunch": "^2.0.0"
   }
 }

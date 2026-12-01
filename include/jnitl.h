@@ -1,18 +1,59 @@
 #pragma once
 
+#include <jni.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#if defined(__cpp_exceptions) || defined(_CPPUNWIND)
+#define JAVA__EXCEPTIONS 1
+#else
+#define JAVA__EXCEPTIONS 0
+#endif
+
+#if JAVA__EXCEPTIONS
 #include <algorithm>
-#include <array>
 #include <exception>
 #include <memory>
 #include <mutex>
 #include <optional>
-#include <span>
 #include <stdexcept>
 #include <string>
 #include <type_traits>
 #include <vector>
+#endif
 
-#include <jni.h>
+template <typename T>
+struct java__remove_reference_t {
+  using type = T;
+};
+
+template <typename T>
+struct java__remove_reference_t<T &> {
+  using type = T;
+};
+
+template <typename T>
+struct java__remove_reference_t<T &&> {
+  using type = T;
+};
+
+template <typename T>
+constexpr typename java__remove_reference_t<T>::type &&
+java__move(T &&value) noexcept {
+  return static_cast<typename java__remove_reference_t<T>::type &&>(value);
+}
+
+template <typename T>
+static inline void
+java__swap(T &a, T &b) {
+  T c = java__move(a);
+  a = java__move(b);
+  b = java__move(c);
+}
+
+template <typename T>
+static inline void
+java__accept(T) {}
 
 template <typename A, typename B>
 constexpr bool java_is_same = false;
@@ -20,10 +61,27 @@ constexpr bool java_is_same = false;
 template <typename A>
 constexpr bool java_is_same<A, A> = true;
 
+template <typename S>
+concept java__c_string = requires(const S &value) {
+  java__accept<const char *>(value.c_str());
+  S(static_cast<const char *>(nullptr));
+};
+
+template <typename S, typename T>
+concept java__span_of = requires(S &value) {
+  java__accept<T *>(value.data());
+  java__accept<size_t>(value.size());
+};
+
+template <typename = void>
+struct java__std_t;
+
 template <size_t N>
 struct java_string_literal_t {
   constexpr java_string_literal_t(const char (&data)[N]) {
-    std::copy(data, data + N, data_);
+    for (size_t i = 0; i < N; i++) {
+      data_[i] = data[i];
+    }
   }
 
   constexpr operator const char *() const {
@@ -73,6 +131,16 @@ operator+(const java_string_literal_t<N> &a, const char (&b)[M]) {
   return a + java_string_literal_t<M>(b);
 }
 
+template <size_t N>
+constexpr auto
+java__binary_name(java_string_literal_t<N> name) {
+  for (auto &c : name.data_) {
+    if (c == '/') c = '.';
+  }
+
+  return name;
+}
+
 struct java_value_t {
   java_value_t() : env_(nullptr) {}
 
@@ -86,8 +154,6 @@ struct java_value_t {
     env_ = that.env_;
   }
 
-  virtual ~java_value_t() = default;
-
   java_value_t &
   operator=(java_value_t that) {
     swap(that);
@@ -97,7 +163,7 @@ struct java_value_t {
 
   void
   swap(java_value_t &that) {
-    std::swap(env_, that.env_);
+    java__swap(env_, that.env_);
   }
 
 protected:
@@ -124,7 +190,7 @@ struct java_object_t : java_value_t {
 
   java_object_t(JNIEnv *env, jobject handle) : java_value_t(env), handle_(handle) {}
 
-  java_object_t(std::nullptr_t) : java_object_t() {}
+  java_object_t(decltype(nullptr)) : java_object_t() {}
 
   java_object_t(java_object_t &&that) : java_object_t() {
     swap(that);
@@ -147,7 +213,7 @@ struct java_object_t : java_value_t {
   swap(java_object_t &that) {
     java_value_t::swap(that);
 
-    std::swap(handle_, that.handle_);
+    java__swap(handle_, that.handle_);
   }
 
   template <typename T>
@@ -307,6 +373,7 @@ private:
   JavaVM *vm_;
 };
 
+#if JAVA__EXCEPTIONS
 static inline std::string
 java_describe_throwable(JNIEnv *env, jthrowable error) {
   auto clazz = env->GetObjectClass(error);
@@ -427,37 +494,6 @@ java_take_native_exception(JNIEnv *env, jthrowable error) {
 }
 
 static inline void
-java_check_exception(JNIEnv *env) {
-  if (env->ExceptionCheck() == JNI_FALSE) return;
-
-  auto error = env->ExceptionOccurred();
-
-  env->ExceptionClear();
-
-  auto native_exception = java_take_native_exception(env, error);
-
-  if (native_exception) {
-    env->DeleteLocalRef(error);
-
-    std::rethrow_exception(native_exception);
-  }
-
-  auto exception = java_exception_t(env, error);
-
-  env->DeleteLocalRef(error);
-
-  throw exception;
-}
-
-template <typename T>
-static inline T
-java_check_exception(JNIEnv *env, T result) {
-  java_check_exception(env);
-
-  return result;
-}
-
-static inline void
 java_throw_native_exception(JNIEnv *env, const char *class_name, const char *message, std::exception_ptr exception) {
   auto clazz = env->FindClass(class_name);
 
@@ -500,6 +536,60 @@ java_throw_exception(JNIEnv *env) {
     java_throw_native_exception(env, "java/lang/RuntimeException", "Unknown native exception", exception);
   }
 }
+#endif
+
+static inline bool
+java_check_exception(JNIEnv *env) {
+  if (env->ExceptionCheck() == JNI_FALSE) return false;
+
+#if JAVA__EXCEPTIONS
+  auto error = env->ExceptionOccurred();
+
+  env->ExceptionClear();
+
+  auto native_exception = java_take_native_exception(env, error);
+
+  if (native_exception) {
+    env->DeleteLocalRef(error);
+
+    std::rethrow_exception(native_exception);
+  }
+
+  auto exception = java_exception_t(env, error);
+
+  env->DeleteLocalRef(error);
+
+  throw exception;
+#else
+  return true;
+#endif
+}
+
+template <typename T>
+static inline T
+java_check_exception(JNIEnv *env, T result) {
+  java_check_exception(env);
+
+  return result;
+}
+
+template <typename F>
+static inline auto
+java__try(JNIEnv *env, F fn) noexcept -> decltype(fn()) {
+#if JAVA__EXCEPTIONS
+  try {
+    return fn();
+  } catch (...) {
+    java_throw_exception(env);
+
+    return decltype(fn())();
+  }
+#else
+  (void) env;
+
+  return fn();
+#endif
+}
 
 struct java_string_t : java_object_t<"java/lang/String"> {
   java_string_t() : java_object_t(), utf8_(nullptr) {}
@@ -508,7 +598,8 @@ struct java_string_t : java_object_t<"java/lang/String"> {
 
   java_string_t(JNIEnv *env, const char *value) : java_string_t(env, java_check_exception(env, env->NewStringUTF(value))) {}
 
-  java_string_t(JNIEnv *env, const std::string &value) : java_string_t(env, value.c_str()) {}
+  template <java__c_string S>
+  java_string_t(JNIEnv *env, const S &value) : java_string_t(env, value.c_str()) {}
 
   java_string_t(java_string_t &&that) : java_string_t() {
     swap(that);
@@ -537,18 +628,19 @@ struct java_string_t : java_object_t<"java/lang/String"> {
     return utf8_;
   }
 
-  operator std::string() const {
-    return static_cast<const char *>(*this);
+  template <java__c_string S>
+  operator S() const {
+    return S(c_str());
   }
 
   void
   swap(java_string_t &that) {
     java_object_t::swap(that);
 
-    std::swap(utf8_, that.utf8_);
+    java__swap(utf8_, that.utf8_);
   }
 
-  auto
+  const char *
   c_str() const {
     return static_cast<const char *>(*this);
   }
@@ -557,6 +649,7 @@ private:
   mutable const char *utf8_;
 };
 
+#if JAVA__EXCEPTIONS
 template <java_class_name_t N>
 inline bool
 java_exception_t::is_instance_of(JNIEnv *env) const {
@@ -583,61 +676,215 @@ java_exception_t::message(JNIEnv *env) const {
 
   if (handle == nullptr) return std::nullopt;
 
-  std::string message = java_string_t(env, handle);
+  std::string message(java_string_t(env, handle).c_str());
 
   env->DeleteLocalRef(handle);
 
   return message;
 }
+#endif
 
-template <typename T, typename U>
-struct java_primitive_array_t : java_object_t<"java/lang/Object"> {
+template <typename T>
+struct java__jni_t {
+  static constexpr auto call_method = &JNIEnv::CallObjectMethodA;
+  static constexpr auto call_static_method = &JNIEnv::CallStaticObjectMethodA;
+};
+
+template <>
+struct java__jni_t<void> {
+  static constexpr auto call_method = &JNIEnv::CallVoidMethodA;
+  static constexpr auto call_static_method = &JNIEnv::CallStaticVoidMethodA;
+};
+
+template <>
+struct java__jni_t<bool> {
+  using type = jboolean;
+  using array_type = jbooleanArray;
+
+  static constexpr auto call_method = &JNIEnv::CallBooleanMethodA;
+  static constexpr auto call_static_method = &JNIEnv::CallStaticBooleanMethodA;
+  static constexpr auto new_array = &JNIEnv::NewBooleanArray;
+  static constexpr auto get_array_elements = &JNIEnv::GetBooleanArrayElements;
+  static constexpr auto release_array_elements = &JNIEnv::ReleaseBooleanArrayElements;
+  static constexpr auto get_array_region = &JNIEnv::GetBooleanArrayRegion;
+  static constexpr auto set_array_region = &JNIEnv::SetBooleanArrayRegion;
+};
+
+template <>
+struct java__jni_t<unsigned char> {
+  using type = jbyte;
+  using array_type = jbyteArray;
+
+  static constexpr auto call_method = &JNIEnv::CallByteMethodA;
+  static constexpr auto call_static_method = &JNIEnv::CallStaticByteMethodA;
+  static constexpr auto new_array = &JNIEnv::NewByteArray;
+  static constexpr auto get_array_elements = &JNIEnv::GetByteArrayElements;
+  static constexpr auto release_array_elements = &JNIEnv::ReleaseByteArrayElements;
+  static constexpr auto get_array_region = &JNIEnv::GetByteArrayRegion;
+  static constexpr auto set_array_region = &JNIEnv::SetByteArrayRegion;
+};
+
+template <>
+struct java__jni_t<char> {
+  static constexpr auto call_method = &JNIEnv::CallCharMethodA;
+  static constexpr auto call_static_method = &JNIEnv::CallStaticCharMethodA;
+};
+
+template <>
+struct java__jni_t<char16_t> {
+  using type = jchar;
+  using array_type = jcharArray;
+
+  static constexpr auto call_method = &JNIEnv::CallCharMethodA;
+  static constexpr auto call_static_method = &JNIEnv::CallStaticCharMethodA;
+  static constexpr auto new_array = &JNIEnv::NewCharArray;
+  static constexpr auto get_array_elements = &JNIEnv::GetCharArrayElements;
+  static constexpr auto release_array_elements = &JNIEnv::ReleaseCharArrayElements;
+  static constexpr auto get_array_region = &JNIEnv::GetCharArrayRegion;
+  static constexpr auto set_array_region = &JNIEnv::SetCharArrayRegion;
+};
+
+template <>
+struct java__jni_t<short> {
+  using type = jshort;
+  using array_type = jshortArray;
+
+  static constexpr auto call_method = &JNIEnv::CallShortMethodA;
+  static constexpr auto call_static_method = &JNIEnv::CallStaticShortMethodA;
+  static constexpr auto new_array = &JNIEnv::NewShortArray;
+  static constexpr auto get_array_elements = &JNIEnv::GetShortArrayElements;
+  static constexpr auto release_array_elements = &JNIEnv::ReleaseShortArrayElements;
+  static constexpr auto get_array_region = &JNIEnv::GetShortArrayRegion;
+  static constexpr auto set_array_region = &JNIEnv::SetShortArrayRegion;
+};
+
+template <>
+struct java__jni_t<int> {
+  using type = jint;
+  using array_type = jintArray;
+
+  static constexpr auto call_method = &JNIEnv::CallIntMethodA;
+  static constexpr auto call_static_method = &JNIEnv::CallStaticIntMethodA;
+  static constexpr auto new_array = &JNIEnv::NewIntArray;
+  static constexpr auto get_array_elements = &JNIEnv::GetIntArrayElements;
+  static constexpr auto release_array_elements = &JNIEnv::ReleaseIntArrayElements;
+  static constexpr auto get_array_region = &JNIEnv::GetIntArrayRegion;
+  static constexpr auto set_array_region = &JNIEnv::SetIntArrayRegion;
+};
+
+template <>
+struct java__jni_t<long> {
+  using type = jlong;
+  using array_type = jlongArray;
+
+  static constexpr auto call_method = &JNIEnv::CallLongMethodA;
+  static constexpr auto call_static_method = &JNIEnv::CallStaticLongMethodA;
+  static constexpr auto new_array = &JNIEnv::NewLongArray;
+  static constexpr auto get_array_elements = &JNIEnv::GetLongArrayElements;
+  static constexpr auto release_array_elements = &JNIEnv::ReleaseLongArrayElements;
+  static constexpr auto get_array_region = &JNIEnv::GetLongArrayRegion;
+  static constexpr auto set_array_region = &JNIEnv::SetLongArrayRegion;
+};
+
+template <>
+struct java__jni_t<long long> {
+  static constexpr auto call_method = &JNIEnv::CallLongMethodA;
+  static constexpr auto call_static_method = &JNIEnv::CallStaticLongMethodA;
+};
+
+template <>
+struct java__jni_t<float> {
+  using type = jfloat;
+  using array_type = jfloatArray;
+
+  static constexpr auto call_method = &JNIEnv::CallFloatMethodA;
+  static constexpr auto call_static_method = &JNIEnv::CallStaticFloatMethodA;
+  static constexpr auto new_array = &JNIEnv::NewFloatArray;
+  static constexpr auto get_array_elements = &JNIEnv::GetFloatArrayElements;
+  static constexpr auto release_array_elements = &JNIEnv::ReleaseFloatArrayElements;
+  static constexpr auto get_array_region = &JNIEnv::GetFloatArrayRegion;
+  static constexpr auto set_array_region = &JNIEnv::SetFloatArrayRegion;
+};
+
+template <>
+struct java__jni_t<double> {
+  using type = jdouble;
+  using array_type = jdoubleArray;
+
+  static constexpr auto call_method = &JNIEnv::CallDoubleMethodA;
+  static constexpr auto call_static_method = &JNIEnv::CallStaticDoubleMethodA;
+  static constexpr auto new_array = &JNIEnv::NewDoubleArray;
+  static constexpr auto get_array_elements = &JNIEnv::GetDoubleArrayElements;
+  static constexpr auto release_array_elements = &JNIEnv::ReleaseDoubleArrayElements;
+  static constexpr auto get_array_region = &JNIEnv::GetDoubleArrayRegion;
+  static constexpr auto set_array_region = &JNIEnv::SetDoubleArrayRegion;
+};
+
+template <typename T>
+concept java__primitive_array_element = requires {
+  typename java__jni_t<T>::array_type;
+};
+
+template <typename T>
+struct java_array_t;
+
+template <java__primitive_array_element T>
+struct java_array_t<T> : java_object_t<"java/lang/Object"> {
+  using jni = java__jni_t<T>;
+
   static constexpr size_t npos = -1;
 
-  java_primitive_array_t() : java_object_t(), elements_(nullptr) {}
+  java_array_t() : java_object_t(), elements_(nullptr) {}
 
-  java_primitive_array_t(JNIEnv *env, jobject handle) : java_object_t(env, handle), elements_(nullptr) {}
+  java_array_t(JNIEnv *env, jobject handle) : java_object_t(env, handle), elements_(nullptr) {}
 
-  java_primitive_array_t(java_primitive_array_t &&that) : java_primitive_array_t() {
+  java_array_t(JNIEnv *env, int len) : java_array_t(env, java_check_exception(env, (env->*jni::new_array)(len))) {}
+
+  java_array_t(java_array_t &&that) : java_array_t() {
     swap(that);
   }
 
-  java_primitive_array_t(const java_primitive_array_t &that) : java_object_t(that), elements_(nullptr) {}
+  java_array_t(const java_array_t &that) : java_object_t(that), elements_(nullptr) {}
 
-  java_primitive_array_t &
-  operator=(java_primitive_array_t &&that) {
+  ~java_array_t() {
+    if (elements_) release_elements(0);
+  }
+
+  java_array_t &
+  operator=(java_array_t that) {
     swap(that);
 
     return *this;
   }
 
-  java_primitive_array_t &
-  operator=(const java_primitive_array_t &) = delete;
+  operator typename jni::array_type() const {
+    return array();
+  }
 
   operator T *() const {
-    if (elements_ == nullptr) elements_ = java_check_exception(env_, get_elements());
+    if (elements_ == nullptr) elements_ = java_check_exception(env_, (env_->*jni::get_array_elements)(array(), nullptr));
 
     return reinterpret_cast<T *>(elements_);
   }
 
-  T &operator[](std::size_t idx) {
+  T &operator[](size_t idx) {
     return static_cast<T *>(*this)[idx];
   }
 
-  const T &operator[](std::size_t idx) const {
+  const T &operator[](size_t idx) const {
     return static_cast<T *>(*this)[idx];
   }
 
   void
-  swap(java_primitive_array_t &that) {
+  swap(java_array_t &that) {
     java_object_t::swap(that);
 
-    std::swap(elements_, that.elements_);
+    java__swap(elements_, that.elements_);
   }
 
   auto
   size() const {
-    return env_->GetArrayLength(jarray(handle_));
+    return env_->GetArrayLength(array());
   }
 
   void
@@ -655,459 +902,66 @@ struct java_primitive_array_t : java_object_t<"java/lang/Object"> {
   }
 
   void
-  copy_to(std::span<T> dest, size_t start = 0) const {
-    get_region(start, dest.size(), reinterpret_cast<U *>(dest.data()));
+  copy_to(T *dest, size_t len, size_t start = 0) const {
+    (env_->*jni::get_array_region)(array(), start, len, reinterpret_cast<typename jni::type *>(dest));
 
     java_check_exception(env_);
+  }
+
+  template <java__span_of<T> S>
+  void
+  copy_to(S &&dest, size_t start = 0) const {
+    copy_to(dest.data(), dest.size(), start);
   }
 
   void
-  copy_from(std::span<const T> src, size_t start = 0) {
-    set_region(start, src.size(), reinterpret_cast<const U *>(src.data()));
+  copy_from(const T *src, size_t len, size_t start = 0) {
+    (env_->*jni::set_array_region)(array(), start, len, reinterpret_cast<const typename jni::type *>(src));
 
     java_check_exception(env_);
   }
 
-  auto
-  slice(size_t start = 0, size_t count = npos) const {
-    if (count == npos) count = size() - start;
-
-    std::vector<T> result(count);
-
-    copy_to(result, start);
-
-    return result;
+  template <java__span_of<const T> S>
+  void
+  copy_from(S &&src, size_t start = 0) {
+    copy_from(src.data(), src.size(), start);
   }
 
-protected:
-  virtual U *
-  get_elements() const = 0;
+  template <typename S = java__std_t<>>
+  auto
+  slice(size_t start = 0, size_t count = npos) const {
+    return S::slice(*this, start, count);
+  }
 
-  virtual void
-  release_elements(int mode) const = 0;
+private:
+  typename jni::array_type
+  array() const {
+    return reinterpret_cast<typename jni::array_type>(handle_);
+  }
 
-  virtual void
-  get_region(size_t start, size_t len, U *dest) const = 0;
+  void
+  release_elements(jint mode) const {
+    (env_->*jni::release_array_elements)(array(), elements_, mode);
+  }
 
-  virtual void
-  set_region(size_t start, size_t len, const U *src) = 0;
-
-  mutable U *elements_;
+  mutable typename jni::type *elements_;
 };
 
 template <typename T>
-struct java_array_t;
-
-template <>
-struct java_array_t<bool> : java_primitive_array_t<bool, jboolean> {
-  java_array_t() : java_primitive_array_t() {}
-
-  java_array_t(JNIEnv *env, jobject handle) : java_primitive_array_t(env, handle) {}
-
-  java_array_t(JNIEnv *env, int len) : java_array_t(env, java_check_exception(env, env->NewBooleanArray(len))) {}
-
-  java_array_t(java_array_t &&that) {
-    swap(that);
-  }
-
-  java_array_t(const java_array_t &that) : java_primitive_array_t(that) {}
-
-  ~java_array_t() override {
-    if (elements_) release_elements(0);
-  }
-
-  java_array_t &
-  operator=(java_array_t that) {
-    swap(that);
-
-    return *this;
-  }
-
-  operator jbooleanArray() const {
-    return reinterpret_cast<jbooleanArray>(handle_);
-  }
-
-protected:
-  jboolean *
-  get_elements() const override {
-    return env_->GetBooleanArrayElements(*this, nullptr);
-  }
-
-  void
-  release_elements(int mode) const override {
-    env_->ReleaseBooleanArrayElements(*this, elements_, mode);
-  }
-
-  void
-  get_region(size_t start, size_t len, jboolean *dest) const override {
-    env_->GetBooleanArrayRegion(*this, start, len, dest);
-  }
-
-  void
-  set_region(size_t start, size_t len, const jboolean *src) override {
-    env_->SetBooleanArrayRegion(*this, start, len, src);
-  }
-};
-
-template <>
-struct java_array_t<unsigned char> : java_primitive_array_t<unsigned char, jbyte> {
-  java_array_t() : java_primitive_array_t() {}
-
-  java_array_t(JNIEnv *env, jobject handle) : java_primitive_array_t(env, handle) {}
-
-  java_array_t(JNIEnv *env, int len) : java_array_t(env, java_check_exception(env, env->NewByteArray(len))) {}
-
-  java_array_t(java_array_t &&that) {
-    swap(that);
-  }
-
-  java_array_t(const java_array_t &that) : java_primitive_array_t(that) {}
-
-  ~java_array_t() override {
-    if (elements_) release_elements(0);
-  }
-
-  java_array_t &
-  operator=(java_array_t that) {
-    swap(that);
-
-    return *this;
-  }
-
-  operator jbyteArray() const {
-    return reinterpret_cast<jbyteArray>(handle_);
-  }
-
-protected:
-  jbyte *
-  get_elements() const override {
-    return env_->GetByteArrayElements(*this, nullptr);
-  }
-
-  void
-  release_elements(int mode) const override {
-    env_->ReleaseByteArrayElements(*this, elements_, mode);
-  }
-
-  void
-  get_region(size_t start, size_t len, jbyte *dest) const override {
-    env_->GetByteArrayRegion(*this, start, len, dest);
-  }
-
-  void
-  set_region(size_t start, size_t len, const jbyte *src) override {
-    env_->SetByteArrayRegion(*this, start, len, src);
-  }
-};
-
-template <>
-struct java_array_t<char> : java_primitive_array_t<char, jchar> {
-  java_array_t() : java_primitive_array_t() {}
-
-  java_array_t(JNIEnv *env, jobject handle) : java_primitive_array_t(env, handle) {}
-
-  java_array_t(JNIEnv *env, int len) : java_array_t(env, java_check_exception(env, env->NewCharArray(len))) {}
-
-  java_array_t(java_array_t &&that) {
-    swap(that);
-  }
-
-  java_array_t(const java_array_t &that) : java_primitive_array_t(that) {}
-
-  ~java_array_t() override {
-    if (elements_) release_elements(0);
-  }
-
-  java_array_t &
-  operator=(java_array_t that) {
-    swap(that);
-
-    return *this;
-  }
-
-  operator jcharArray() const {
-    return reinterpret_cast<jcharArray>(handle_);
-  }
-
-protected:
-  jchar *
-  get_elements() const override {
-    return env_->GetCharArrayElements(*this, nullptr);
-  }
-
-  void
-  release_elements(int mode) const override {
-    env_->ReleaseCharArrayElements(*this, elements_, mode);
-  }
-
-  void
-  get_region(size_t start, size_t len, jchar *dest) const override {
-    env_->GetCharArrayRegion(*this, start, len, dest);
-  }
-
-  void
-  set_region(size_t start, size_t len, const jchar *src) override {
-    env_->SetCharArrayRegion(*this, start, len, src);
-  }
-};
-
-template <>
-struct java_array_t<short> : java_primitive_array_t<short, jshort> {
-  java_array_t() : java_primitive_array_t() {}
-
-  java_array_t(JNIEnv *env, jobject handle) : java_primitive_array_t(env, handle) {}
-
-  java_array_t(JNIEnv *env, int len) : java_array_t(env, java_check_exception(env, env->NewShortArray(len))) {}
-
-  java_array_t(java_array_t &&that) {
-    swap(that);
-  }
-
-  java_array_t(const java_array_t &that) : java_primitive_array_t(that) {}
-
-  ~java_array_t() override {
-    if (elements_) release_elements(0);
-  }
-
-  java_array_t &
-  operator=(java_array_t that) {
-    swap(that);
-
-    return *this;
-  }
-
-  operator jshortArray() const {
-    return reinterpret_cast<jshortArray>(handle_);
-  }
-
-protected:
-  jshort *
-  get_elements() const override {
-    return env_->GetShortArrayElements(*this, nullptr);
-  }
-
-  void
-  release_elements(int mode) const override {
-    env_->ReleaseShortArrayElements(*this, elements_, mode);
-  }
-
-  void
-  get_region(size_t start, size_t len, jshort *dest) const override {
-    env_->GetShortArrayRegion(*this, start, len, dest);
-  }
-
-  void
-  set_region(size_t start, size_t len, const jshort *src) override {
-    env_->SetShortArrayRegion(*this, start, len, src);
-  }
-};
-
-template <>
-struct java_array_t<int> : java_primitive_array_t<int, jint> {
-  java_array_t() : java_primitive_array_t() {}
-
-  java_array_t(JNIEnv *env, jobject handle) : java_primitive_array_t(env, handle) {}
-
-  java_array_t(JNIEnv *env, int len) : java_array_t(env, java_check_exception(env, env->NewIntArray(len))) {}
-
-  java_array_t(java_array_t &&that) {
-    swap(that);
-  }
-
-  java_array_t(const java_array_t &that) : java_primitive_array_t(that) {}
-
-  ~java_array_t() override {
-    if (elements_) release_elements(0);
-  }
-
-  java_array_t &
-  operator=(java_array_t that) {
-    swap(that);
-
-    return *this;
-  }
-
-  operator jintArray() const {
-    return reinterpret_cast<jintArray>(handle_);
-  }
-
-protected:
-  jint *
-  get_elements() const override {
-    return env_->GetIntArrayElements(*this, nullptr);
-  }
-
-  void
-  release_elements(int mode) const override {
-    env_->ReleaseIntArrayElements(*this, elements_, mode);
-  }
-
-  void
-  get_region(size_t start, size_t len, jint *dest) const override {
-    env_->GetIntArrayRegion(*this, start, len, dest);
-  }
-
-  void
-  set_region(size_t start, size_t len, const jint *src) override {
-    env_->SetIntArrayRegion(*this, start, len, src);
-  }
-};
-
-template <>
-struct java_array_t<long> : java_primitive_array_t<long, jlong> {
-  java_array_t() : java_primitive_array_t() {}
-
-  java_array_t(JNIEnv *env, jobject handle) : java_primitive_array_t(env, handle) {}
-
-  java_array_t(JNIEnv *env, int len) : java_array_t(env, java_check_exception(env, env->NewLongArray(len))) {}
-
-  java_array_t(java_array_t &&that) {
-    swap(that);
-  }
-
-  java_array_t(const java_array_t &that) : java_primitive_array_t(that) {}
-
-  ~java_array_t() override {
-    if (elements_) release_elements(0);
-  }
-
-  java_array_t &
-  operator=(java_array_t that) {
-    swap(that);
-
-    return *this;
-  }
-
-  operator jlongArray() const {
-    return reinterpret_cast<jlongArray>(handle_);
-  }
-
-protected:
-  jlong *
-  get_elements() const override {
-    return env_->GetLongArrayElements(*this, nullptr);
-  }
-
-  void
-  release_elements(int mode) const override {
-    env_->ReleaseLongArrayElements(*this, elements_, mode);
-  }
-
-  void
-  get_region(size_t start, size_t len, jlong *dest) const override {
-    env_->GetLongArrayRegion(*this, start, len, dest);
-  }
-
-  void
-  set_region(size_t start, size_t len, const jlong *src) override {
-    env_->SetLongArrayRegion(*this, start, len, src);
-  }
-};
-
-template <>
-struct java_array_t<float> : java_primitive_array_t<float, jfloat> {
-  java_array_t() : java_primitive_array_t() {}
-
-  java_array_t(JNIEnv *env, jobject handle) : java_primitive_array_t(env, handle) {}
-
-  java_array_t(JNIEnv *env, int len) : java_array_t(env, java_check_exception(env, env->NewFloatArray(len))) {}
-
-  java_array_t(java_array_t &&that) {
-    swap(that);
-  }
-
-  java_array_t(const java_array_t &that) : java_primitive_array_t(that) {}
-
-  ~java_array_t() override {
-    if (elements_) release_elements(0);
-  }
-
-  java_array_t &
-  operator=(java_array_t that) {
-    swap(that);
-
-    return *this;
-  }
-
-  operator jfloatArray() const {
-    return reinterpret_cast<jfloatArray>(handle_);
-  }
-
-protected:
-  jfloat *
-  get_elements() const override {
-    return env_->GetFloatArrayElements(*this, nullptr);
-  }
-
-  void
-  release_elements(int mode) const override {
-    env_->ReleaseFloatArrayElements(*this, elements_, mode);
-  }
-
-  void
-  get_region(size_t start, size_t len, jfloat *dest) const override {
-    env_->GetFloatArrayRegion(*this, start, len, dest);
-  }
-
-  void
-  set_region(size_t start, size_t len, const jfloat *src) override {
-    env_->SetFloatArrayRegion(*this, start, len, src);
-  }
-};
-
-template <>
-struct java_array_t<double> : java_primitive_array_t<double, jdouble> {
-  java_array_t() : java_primitive_array_t() {}
-
-  java_array_t(JNIEnv *env, jobject handle) : java_primitive_array_t(env, handle) {}
-
-  java_array_t(JNIEnv *env, int len) : java_array_t(env, java_check_exception(env, env->NewDoubleArray(len))) {}
-
-  java_array_t(java_array_t &&that) {
-    swap(that);
-  }
-
-  java_array_t(const java_array_t &that) : java_primitive_array_t(that) {}
-
-  ~java_array_t() override {
-    if (elements_) release_elements(0);
-  }
-
-  java_array_t &
-  operator=(java_array_t that) {
-    swap(that);
-
-    return *this;
-  }
-
-  operator jdoubleArray() const {
-    return reinterpret_cast<jdoubleArray>(handle_);
-  }
-
-protected:
-  jdouble *
-  get_elements() const override {
-    return env_->GetDoubleArrayElements(*this, nullptr);
-  }
-
-  void
-  release_elements(int mode) const override {
-    env_->ReleaseDoubleArrayElements(*this, elements_, mode);
-  }
-
-  void
-  get_region(size_t start, size_t len, jdouble *dest) const override {
-    env_->GetDoubleArrayRegion(*this, start, len, dest);
-  }
-
-  void
-  set_region(size_t start, size_t len, const jdouble *src) override {
-    env_->SetDoubleArrayRegion(*this, start, len, src);
-  }
-};
+static auto
+java_marshall_value(JNIEnv *env, T value);
+
+template <typename T>
+struct java_type_info_t;
+
+template <typename T>
+static auto
+java_unmarshall_value(JNIEnv *env, typename java_type_info_t<T>::type value);
 
 template <typename T>
 struct java_array_t : java_object_t<"java/lang/Object"> {
+  static_assert(java_is_same<typename java_type_info_t<T>::type, jobject>, "Arrays of primitive type T are not supported");
+
   java_array_t() : java_object_t() {}
 
   java_array_t(JNIEnv *env, jobjectArray handle) : java_object_t(env, handle) {}
@@ -1147,7 +1001,11 @@ struct java_array_t : java_object_t<"java/lang/Object"> {
 
   void
   set(int i, T value) const {
-    env_->SetObjectArrayElement(*this, i, java_marshall_value(env_, value));
+    auto marshalled = java_marshall_value(env_, java__move(value));
+
+    if (java_check_exception(env_)) return;
+
+    env_->SetObjectArrayElement(*this, i, marshalled);
 
     java_check_exception(env_);
   }
@@ -1195,8 +1053,8 @@ struct java_byte_buffer_t : java_object_t<"java/nio/ByteBuffer"> {
   swap(java_byte_buffer_t &that) {
     java_object_t::swap(that);
 
-    std::swap(data_, that.data_);
-    std::swap(size_, that.size_);
+    java__swap(data_, that.data_);
+    java__swap(size_, that.size_);
   }
 
   auto
@@ -1228,9 +1086,6 @@ private:
   void *data_;
   size_t size_;
 };
-
-template <typename T>
-struct java_type_info_t;
 
 template <>
 struct java_type_info_t<void> {
@@ -1287,6 +1142,23 @@ struct java_type_info_t<char> {
   static auto
   unmarshall(JNIEnv *env, jchar value) {
     return static_cast<char>(value);
+  }
+};
+
+template <>
+struct java_type_info_t<char16_t> {
+  using type = jchar;
+
+  static constexpr java_string_literal_t signature = "C";
+
+  static auto
+  marshall(JNIEnv *env, char16_t value) {
+    return static_cast<jchar>(value);
+  }
+
+  static auto
+  unmarshall(JNIEnv *env, jchar value) {
+    return static_cast<char16_t>(value);
   }
 };
 
@@ -1521,20 +1393,6 @@ struct java_type_info_t<java_array_t<T>> {
   }
 };
 
-template <typename T>
-struct java_type_info_t<std::vector<T>> {
-  using type = jobject;
-
-  static constexpr java_string_literal_t signature = "[" + java_type_info_t<T>::signature;
-};
-
-template <typename T, size_t N>
-struct java_type_info_t<std::array<T, N>> {
-  using type = jobject;
-
-  static constexpr java_string_literal_t signature = "[" + java_type_info_t<T>::signature;
-};
-
 template <>
 struct java_type_info_t<const char *> {
   using type = jobject;
@@ -1544,35 +1402,6 @@ struct java_type_info_t<const char *> {
   static auto
   marshall(JNIEnv *env, const char *value) {
     return java_check_exception(env, env->NewStringUTF(value));
-  }
-};
-
-template <>
-struct java_type_info_t<std::string> {
-  using type = jobject;
-
-  static constexpr java_string_literal_t signature = "Ljava/lang/String;";
-
-  static auto
-  marshall(JNIEnv *env, const std::string &value) {
-    if (value.find('\0') != std::string::npos) {
-      throw std::invalid_argument("Could not marshall a string containing a NUL");
-    }
-
-    return java_check_exception(env, env->NewStringUTF(value.c_str()));
-  }
-
-  static auto
-  unmarshall(JNIEnv *env, const jobject &value) {
-    if (value == nullptr) throw std::invalid_argument("Could not unmarshall null as a string");
-
-    auto chars = java_check_exception(env, env->GetStringUTFChars(reinterpret_cast<jstring>(value), nullptr));
-
-    std::string result(chars);
-
-    env->ReleaseStringUTFChars(reinterpret_cast<jstring>(value), chars);
-
-    return result;
   }
 };
 
@@ -1591,14 +1420,14 @@ java_marshall_argument_value(JNIEnv *env, T value) {
 
   jvalue result{};
 
-  if constexpr (std::is_same_v<type, jboolean>) result.z = marshalled;
-  else if constexpr (std::is_same_v<type, jbyte>) result.b = marshalled;
-  else if constexpr (std::is_same_v<type, jchar>) result.c = marshalled;
-  else if constexpr (std::is_same_v<type, jshort>) result.s = marshalled;
-  else if constexpr (std::is_same_v<type, jint>) result.i = marshalled;
-  else if constexpr (std::is_same_v<type, jlong>) result.j = marshalled;
-  else if constexpr (std::is_same_v<type, jfloat>) result.f = marshalled;
-  else if constexpr (std::is_same_v<type, jdouble>) result.d = marshalled;
+  if constexpr (java_is_same<type, jboolean>) result.z = marshalled;
+  else if constexpr (java_is_same<type, jbyte>) result.b = marshalled;
+  else if constexpr (java_is_same<type, jchar>) result.c = marshalled;
+  else if constexpr (java_is_same<type, jshort>) result.s = marshalled;
+  else if constexpr (java_is_same<type, jint>) result.i = marshalled;
+  else if constexpr (java_is_same<type, jlong>) result.j = marshalled;
+  else if constexpr (java_is_same<type, jfloat>) result.f = marshalled;
+  else if constexpr (java_is_same<type, jdouble>) result.d = marshalled;
   else result.l = reinterpret_cast<jobject>(marshalled);
 
   return result;
@@ -1645,9 +1474,9 @@ struct java_env_t {
 
   void
   swap(java_env_t &that) {
-    std::swap(vm_, that.vm_);
-    std::swap(env_, that.env_);
-    std::swap(detach_, that.detach_);
+    java__swap(vm_, that.vm_);
+    java__swap(env_, that.env_);
+    java__swap(detach_, that.detach_);
   }
 
 private:
@@ -1689,79 +1518,92 @@ struct java_vm_t {
 
   void
   swap(java_vm_t &that) {
-    std::swap(vm_, that.vm_);
-    std::swap(destroy_, that.destroy_);
+    java__swap(vm_, that.vm_);
+    java__swap(destroy_, that.destroy_);
   }
 
-  static std::optional<java_vm_t>
-  get_created() {
+  static int
+  get_created(java_vm_t &result) {
     int err;
 
     JavaVM *vm;
     jsize len;
     err = JNI_GetCreatedJavaVMs(&vm, 1, &len);
+    if (err != JNI_OK) return err;
 
-    if (err != JNI_OK) return std::nullopt;
+    if (len == 0) return JNI_ERR;
 
-    return java_vm_t(vm, false);
+    result = java_vm_t(vm, false);
+
+    return JNI_OK;
   }
 
-  static std::pair<java_vm_t, java_env_t>
-  create(std::vector<std::string> options) {
+  template <typename S = java__std_t<>>
+  static auto
+  get_created() {
+    return S::get_created();
+  }
+
+  static int
+  create(java_vm_t &vm, java_env_t &env, JavaVMOption *options = nullptr, size_t len = 0) {
     int err;
 
-    std::vector<JavaVMOption> vm_options;
+    JavaVMInitArgs args;
 
-    vm_options.reserve(options.size());
+    args.version = JNI_VERSION_1_6;
+    args.options = options;
+    args.nOptions = static_cast<jint>(len);
+    args.ignoreUnrecognized = true;
 
-    for (const auto &option : options) {
-      vm_options.push_back({const_cast<char *>(option.c_str())});
-    }
-
-    JavaVMInitArgs vm_args;
-
-    vm_args.version = JNI_VERSION_1_6;
-    vm_args.options = vm_options.data();
-    vm_args.nOptions = vm_options.size();
-    vm_args.ignoreUnrecognized = true;
-
-    JavaVM *vm;
-    JNIEnv *env;
+    JavaVM *vm_handle;
+    JNIEnv *env_handle;
 
 #if defined(__ANDROID__)
-    err = JNI_CreateJavaVM(&vm, &env, &vm_args);
+    err = JNI_CreateJavaVM(&vm_handle, &env_handle, &args);
 #else
-    err = JNI_CreateJavaVM(&vm, reinterpret_cast<void **>(&env), reinterpret_cast<void *>(&vm_args));
+    err = JNI_CreateJavaVM(&vm_handle, reinterpret_cast<void **>(&env_handle), reinterpret_cast<void *>(&args));
 #endif
 
-    if (err != JNI_OK) throw std::invalid_argument("Could not create VM");
+    if (err != JNI_OK) return err;
 
-    return std::pair(java_vm_t(vm, true), java_env_t(vm, env, false));
+    vm = java_vm_t(vm_handle, true);
+    env = java_env_t(vm_handle, env_handle, false);
+
+    return JNI_OK;
   }
 
+  template <typename S = java__std_t<>>
   static auto
-  create(std::string options...) {
-    return create(std::vector({options}));
+  create(const typename S::options_t &options) {
+    return S::create(options);
   }
 
+  template <typename S = java__std_t<>>
   static auto
   create() {
-    return create(std::vector<std::string>());
+    return S::create({});
   }
 
-  std::optional<java_env_t>
-  get_env() const {
+  int
+  get_env(java_env_t &result) const {
     int err;
 
     JNIEnv *env;
     err = vm_->GetEnv(reinterpret_cast<void **>(&env), JNI_VERSION_1_6);
+    if (err != JNI_OK) return err;
 
-    if (err != JNI_OK) return std::nullopt;
+    result = java_env_t(vm_, env, false);
 
-    return java_env_t(vm_, env, false);
+    return JNI_OK;
   }
 
+  template <typename S = java__std_t<>>
   auto
+  get_env() const {
+    return S::get_env(*this);
+  }
+
+  java_env_t
   attach_current_thread() const {
     int err;
 
@@ -1773,7 +1615,13 @@ struct java_vm_t {
     err = vm_->AttachCurrentThread(reinterpret_cast<void **>(&env), nullptr);
 #endif
 
-    if (err != JNI_OK) throw std::invalid_argument("Could not attach current thread");
+    if (err != JNI_OK) {
+#if JAVA__EXCEPTIONS
+      throw std::invalid_argument("Could not attach current thread");
+#else
+      return java_env_t();
+#endif
+    }
 
     return java_env_t(vm_, env, true);
   }
@@ -1786,46 +1634,32 @@ private:
 template <auto fn>
 struct java_callback_t;
 
-template <typename T, typename... A, void fn(java_env_t, T, A...)>
-struct java_callback_t<fn> {
-  static constexpr java_string_literal_t signature = "(" + (java_string_literal_t("") + ... + java_type_info_t<A>::signature) + ")V";
-
-  static constexpr auto
-  create() {
-    return +[](JNIEnv *env, typename java_type_info_t<T>::type receiver, typename java_type_info_t<A>::type... args) noexcept -> void {
-      return apply(env, receiver, std::move(args)...);
-    };
-  }
-
-  static void
-  apply(JNIEnv *env, typename java_type_info_t<T>::type receiver, typename java_type_info_t<A>::type... args) {
-    try {
-      fn(java_env_t(env), java_unmarshall_value<T>(env, std::move(receiver)), java_unmarshall_value<A>(env, std::move(args))...);
-    } catch (...) {
-      java_throw_exception(env);
-    }
-  }
-};
-
 template <typename T, typename R, typename... A, R fn(java_env_t, T, A...)>
 struct java_callback_t<fn> {
+  using result_t = typename java_type_info_t<R>::type;
+
   static constexpr java_string_literal_t signature = "(" + (java_string_literal_t("") + ... + java_type_info_t<A>::signature) + ")" + java_type_info_t<R>::signature;
 
   static constexpr auto
   create() {
-    return +[](JNIEnv *env, typename java_type_info_t<T>::type receiver, typename java_type_info_t<A>::type... args) noexcept -> typename java_type_info_t<R>::type {
-      return apply(env, receiver, std::move(args)...);
+    return +[](JNIEnv *env, typename java_type_info_t<T>::type receiver, typename java_type_info_t<A>::type... args) noexcept -> result_t {
+      return java__try(env, [&] {
+        return call(env, java_unmarshall_value<T>(env, receiver), java_unmarshall_value<A>(env, args)...);
+      });
     };
   }
 
-  static auto
-  apply(JNIEnv *env, typename java_type_info_t<T>::type receiver, typename java_type_info_t<A>::type... args) -> typename java_type_info_t<R>::type {
-    try {
-      return java_marshall_value<R>(env, fn(java_env_t(env), java_unmarshall_value<T>(env, std::move(receiver)), java_unmarshall_value<A>(env, std::move(args))...));
-    } catch (...) {
-      java_throw_exception(env);
+private:
+  static result_t
+  call(JNIEnv *env, T receiver, A... args) {
+    if constexpr (!JAVA__EXCEPTIONS) {
+      if (env->ExceptionCheck()) return result_t();
+    }
 
-      return {};
+    if constexpr (java_is_same<R, void>) {
+      fn(java_env_t(env), java__move(receiver), java__move(args)...);
+    } else {
+      return java_marshall_value<R>(env, fn(java_env_t(env), java__move(receiver), java__move(args)...));
     }
   }
 };
@@ -1886,6 +1720,29 @@ struct java_field_accessor_t<unsigned char> {
 
 template <>
 struct java_field_accessor_t<char> {
+  static auto
+  get(JNIEnv *env, jobject receiver, jfieldID field) {
+    return env->GetCharField(receiver, field);
+  }
+
+  static auto
+  get(JNIEnv *env, jclass receiver, jfieldID field) {
+    return env->GetStaticCharField(receiver, field);
+  }
+
+  static void
+  set(JNIEnv *env, jobject receiver, jfieldID field, jchar value) {
+    env->SetCharField(receiver, field, value);
+  }
+
+  static void
+  set(JNIEnv *env, jclass receiver, jfieldID field, jchar value) {
+    env->SetStaticCharField(receiver, field, value);
+  }
+};
+
+template <>
+struct java_field_accessor_t<char16_t> {
   static auto
   get(JNIEnv *env, jobject receiver, jfieldID field) {
     return env->GetCharField(receiver, field);
@@ -2059,12 +1916,20 @@ struct java_field_accessor_t {
 
   static void
   set(JNIEnv *env, jobject receiver, jfieldID field, T value) {
-    env->SetObjectField(receiver, field, java_marshall_value(env, value));
+    auto marshalled = java_marshall_value(env, java__move(value));
+
+    if (java_check_exception(env)) return;
+
+    env->SetObjectField(receiver, field, marshalled);
   }
 
   static void
   set(JNIEnv *env, jclass receiver, jfieldID field, T value) {
-    env->SetStaticObjectField(receiver, field, java_marshall_value(value));
+    auto marshalled = java_marshall_value(env, java__move(value));
+
+    if (java_check_exception(env)) return;
+
+    env->SetStaticObjectField(receiver, field, marshalled);
   }
 };
 
@@ -2136,318 +2001,43 @@ java_object_t<N>::set(const java_field_t<N, T> &field, T value) const {
 template <typename T>
 struct java_method_invoker_t;
 
-template <typename... A>
-struct java_method_invoker_t<void(A...)> {
-  static void
-  call(JNIEnv *env, jobject receiver, jmethodID method, A... args) {
-    jvalue argv[] = {
-      java_marshall_argument_value(env, std::move(args))...
-    };
-
-    env->CallVoidMethodA(receiver, method, argv);
-
-    java_check_exception(env);
-  }
-
-  static void
-  call(JNIEnv *env, jclass receiver, jmethodID method, A... args) {
-    jvalue argv[] = {
-      java_marshall_argument_value(env, std::move(args))...
-    };
-
-    env->CallStaticVoidMethodA(receiver, method, argv);
-
-    java_check_exception(env);
-  }
-};
-
-template <typename... A>
-struct java_method_invoker_t<bool(A...)> {
-  static bool
-  call(JNIEnv *env, jobject receiver, jmethodID method, A... args) {
-    jvalue argv[] = {
-      java_marshall_argument_value(env, std::move(args))...
-    };
-
-    auto result = env->CallBooleanMethodA(receiver, method, argv);
-
-    java_check_exception(env);
-
-    return result;
-  }
-
-  static bool
-  call(JNIEnv *env, jclass receiver, jmethodID method, A... args) {
-    jvalue argv[] = {
-      java_marshall_argument_value(env, std::move(args))...
-    };
-
-    auto result = env->CallStaticBooleanMethodA(receiver, method, argv);
-
-    java_check_exception(env);
-
-    return result;
-  }
-};
-
-template <typename... A>
-struct java_method_invoker_t<unsigned char(A...)> {
-  static unsigned char
-  call(JNIEnv *env, jobject receiver, jmethodID method, A... args) {
-    jvalue argv[] = {
-      java_marshall_argument_value(env, std::move(args))...
-    };
-
-    auto result = env->CallByteMethodA(receiver, method, argv);
-
-    java_check_exception(env);
-
-    return result;
-  }
-
-  static unsigned char
-  call(JNIEnv *env, jclass receiver, jmethodID method, A... args) {
-    jvalue argv[] = {
-      java_marshall_argument_value(env, std::move(args))...
-    };
-
-    auto result = env->CallStaticByteMethodA(receiver, method, argv);
-
-    java_check_exception(env);
-
-    return result;
-  }
-};
-
-template <typename... A>
-struct java_method_invoker_t<char(A...)> {
-  static char
-  call(JNIEnv *env, jobject receiver, jmethodID method, A... args) {
-    jvalue argv[] = {
-      java_marshall_argument_value(env, std::move(args))...
-    };
-
-    auto result = env->CallCharMethodA(receiver, method, argv);
-
-    java_check_exception(env);
-
-    return result;
-  }
-
-  static char
-  call(JNIEnv *env, jclass receiver, jmethodID method, A... args) {
-    jvalue argv[] = {
-      java_marshall_argument_value(env, std::move(args))...
-    };
-
-    auto result = env->CallStaticCharMethodA(receiver, method, argv);
-
-    java_check_exception(env);
-
-    return result;
-  }
-};
-
-template <typename... A>
-struct java_method_invoker_t<short(A...)> {
-  static short
-  call(JNIEnv *env, jobject receiver, jmethodID method, A... args) {
-    jvalue argv[] = {
-      java_marshall_argument_value(env, std::move(args))...
-    };
-
-    auto result = env->CallShortMethodA(receiver, method, argv);
-
-    java_check_exception(env);
-
-    return result;
-  }
-
-  static short
-  call(JNIEnv *env, jclass receiver, jmethodID method, A... args) {
-    jvalue argv[] = {
-      java_marshall_argument_value(env, std::move(args))...
-    };
-
-    auto result = env->CallStaticShortMethodA(receiver, method, argv);
-
-    java_check_exception(env);
-
-    return result;
-  }
-};
-
-template <typename... A>
-struct java_method_invoker_t<int(A...)> {
-  static int
-  call(JNIEnv *env, jobject receiver, jmethodID method, A... args) {
-    jvalue argv[] = {
-      java_marshall_argument_value(env, std::move(args))...
-    };
-
-    auto result = env->CallIntMethodA(receiver, method, argv);
-
-    java_check_exception(env);
-
-    return result;
-  }
-
-  static int
-  call(JNIEnv *env, jclass receiver, jmethodID method, A... args) {
-    jvalue argv[] = {
-      java_marshall_argument_value(env, std::move(args))...
-    };
-
-    auto result = env->CallStaticIntMethodA(receiver, method, argv);
-
-    java_check_exception(env);
-
-    return result;
-  }
-};
-
-template <typename... A>
-struct java_method_invoker_t<long(A...)> {
-  static long
-  call(JNIEnv *env, jobject receiver, jmethodID method, A... args) {
-    jvalue argv[] = {
-      java_marshall_argument_value(env, std::move(args))...
-    };
-
-    auto result = env->CallLongMethodA(receiver, method, argv);
-
-    java_check_exception(env);
-
-    return result;
-  }
-
-  static long
-  call(JNIEnv *env, jclass receiver, jmethodID method, A... args) {
-    jvalue argv[] = {
-      java_marshall_argument_value(env, std::move(args))...
-    };
-
-    auto result = env->CallStaticLongMethodA(receiver, method, argv);
-
-    java_check_exception(env);
-
-    return result;
-  }
-};
-
-template <typename... A>
-struct java_method_invoker_t<long long(A...)> {
-  static long long
-  call(JNIEnv *env, jobject receiver, jmethodID method, A... args) {
-    jvalue argv[] = {
-      java_marshall_argument_value(env, std::move(args))...
-    };
-
-    auto result = env->CallLongMethodA(receiver, method, argv);
-
-    java_check_exception(env);
-
-    return result;
-  }
-
-  static long long
-  call(JNIEnv *env, jclass receiver, jmethodID method, A... args) {
-    jvalue argv[] = {
-      java_marshall_argument_value(env, std::move(args))...
-    };
-
-    auto result = env->CallStaticLongMethodA(receiver, method, argv);
-
-    java_check_exception(env);
-
-    return result;
-  }
-};
-
-template <typename... A>
-struct java_method_invoker_t<float(A...)> {
-  static float
-  call(JNIEnv *env, jobject receiver, jmethodID method, A... args) {
-    jvalue argv[] = {
-      java_marshall_argument_value(env, std::move(args))...
-    };
-
-    auto result = env->CallFloatMethodA(receiver, method, argv);
-
-    java_check_exception(env);
-
-    return result;
-  }
-
-  static float
-  call(JNIEnv *env, jclass receiver, jmethodID method, A... args) {
-    jvalue argv[] = {
-      java_marshall_argument_value(env, std::move(args))...
-    };
-
-    auto result = env->CallStaticFloatMethodA(receiver, method, argv);
-
-    java_check_exception(env);
-
-    return result;
-  }
-};
-
-template <typename... A>
-struct java_method_invoker_t<double(A...)> {
-  static double
-  call(JNIEnv *env, jobject receiver, jmethodID method, A... args) {
-    jvalue argv[] = {
-      java_marshall_argument_value(env, std::move(args))...
-    };
-
-    auto result = env->CallDoubleMethodA(receiver, method, argv);
-
-    java_check_exception(env);
-
-    return result;
-  }
-
-  static double
-  call(JNIEnv *env, jclass receiver, jmethodID method, A... args) {
-    jvalue argv[] = {
-      java_marshall_argument_value(env, std::move(args))...
-    };
-
-    auto result = env->CallStaticDoubleMethodA(receiver, method, argv);
-
-    java_check_exception(env);
-
-    return result;
-  }
-};
-
 template <typename R, typename... A>
 struct java_method_invoker_t<R(A...)> {
   static R
   call(JNIEnv *env, jobject receiver, jmethodID method, A... args) {
-    jvalue argv[] = {
-      java_marshall_argument_value(env, std::move(args))...
-    };
-
-    auto result = env->CallObjectMethodA(receiver, method, argv);
-
-    java_check_exception(env);
-
-    return java_unmarshall_value<R>(env, result);
+    return invoke(env, java__jni_t<R>::call_method, receiver, method, java__move(args)...);
   }
 
   static R
   call(JNIEnv *env, jclass receiver, jmethodID method, A... args) {
+    return invoke(env, java__jni_t<R>::call_static_method, receiver, method, java__move(args)...);
+  }
+
+private:
+  template <typename F, typename H>
+  static R
+  invoke(JNIEnv *env, F fn, H receiver, jmethodID method, A... args) {
+    if (method == nullptr) return R();
+
     jvalue argv[] = {
-      java_marshall_argument_value(env, std::move(args))...
+      java_marshall_argument_value(env, java__move(args))...
     };
 
-    auto result = env->CallStaticObjectMethodA(receiver, method, argv);
+    if constexpr (sizeof...(A) > 0) {
+      if (java_check_exception(env)) return R();
+    }
 
-    java_check_exception(env);
+    if constexpr (java_is_same<R, void>) {
+      (env->*fn)(receiver, method, argv);
 
-    return java_unmarshall_value<R>(env, result);
+      java_check_exception(env);
+    } else {
+      auto result = (env->*fn)(receiver, method, argv);
+
+      if (java_check_exception(env)) return R();
+
+      return java_unmarshall_value<R>(env, result);
+    }
   }
 };
 
@@ -2479,25 +2069,14 @@ protected:
 template <java_class_name_t, typename>
 struct java_method_t;
 
-template <java_class_name_t N, typename... A>
-struct java_method_t<N, void(A...)> : java_method_base_t {
-  void call(const java_object_t<N> &receiver, A... args) const {
-    java_method_invoker_t<void(A...)>::call(env_, receiver, id_, std::move(args)...);
-  }
-
-  void operator()(const java_object_t<N> &receiver, A... args) const {
-    call(receiver, std::move(args)...);
-  }
-};
-
 template <java_class_name_t N, typename R, typename... A>
 struct java_method_t<N, R(A...)> : java_method_base_t {
   R call(const java_object_t<N> &receiver, A... args) const {
-    return java_method_invoker_t<R(A...)>::call(env_, receiver, id_, std::move(args)...);
+    return java_method_invoker_t<R(A...)>::call(env_, receiver, id_, java__move(args)...);
   }
 
   R operator()(const java_object_t<N> &receiver, A... args) const {
-    return call(receiver, std::move(args)...);
+    return call(receiver, java__move(args)...);
   }
 };
 
@@ -2505,46 +2084,33 @@ template <java_class_name_t N>
 template <typename... A>
 void
 java_object_t<N>::apply(const java_method_t<N, void(A...)> &method, A... args) const {
-  method(*this, std::move(args)...);
+  method(*this, java__move(args)...);
 }
 
 template <java_class_name_t N>
 template <typename R, typename... A>
 R
 java_object_t<N>::apply(const java_method_t<N, R(A...)> &method, A... args) const {
-  return method(*this, std::move(args)...);
+  return method(*this, java__move(args)...);
 }
 
 template <typename T>
 struct java_static_method_t;
 
-template <typename... A>
-struct java_static_method_t<void(A...)> : java_method_base_t {
-  void call(A... args) const {
-    java_method_invoker_t<void(A...)>::call(env_, class_, id_, std::move(args)...);
-  }
-
-  void operator()(A... args) const {
-    call(std::move(args)...);
-  }
-};
-
 template <typename R, typename... A>
 struct java_static_method_t<R(A...)> : java_method_base_t {
   R call(A... args) const {
-    return java_method_invoker_t<R(A...)>::call(env_, class_, id_, std::move(args)...);
+    return java_method_invoker_t<R(A...)>::call(env_, class_, id_, java__move(args)...);
   }
 
   R operator()(A... args) const {
-    return call(std::move(args)...);
+    return call(java__move(args)...);
   }
 };
 
 template <auto fn>
 struct java_native_method_t {
   java_native_method_t(const char *name) : name_(name) {}
-
-  java_native_method_t(const std::string &name) : name_(name) {}
 
   java_native_method_t(java_native_method_t &&) = default;
 
@@ -2559,7 +2125,7 @@ struct java_native_method_t {
 private:
   operator JNINativeMethod() const {
     return {
-      .name = const_cast<char *>(name_.c_str()),
+      .name = const_cast<char *>(name_),
       .signature = const_cast<char *>(java_callback_t<fn>::signature.c_str()),
       .fnPtr = reinterpret_cast<void *>(java_callback_t<fn>::create()),
     };
@@ -2569,7 +2135,7 @@ private:
   friend struct java_class_t;
 
 private:
-  std::string name_;
+  const char *name_;
 };
 
 template <typename T>
@@ -2612,13 +2178,19 @@ struct java_class_t : java_object_t<"java/lang/Class"> {
   T operator()(A... args) const {
     auto init = get_method<void(A...)>("<init>");
 
+    if (static_cast<jmethodID>(init) == nullptr) return T();
+
     jvalue argv[] = {
-      java_marshall_argument_value(env_, std::move(args))...
+      java_marshall_argument_value(env_, java__move(args))...
     };
+
+    if constexpr (sizeof...(A) > 0) {
+      if (java_check_exception(env_)) return T();
+    }
 
     auto result = env_->NewObjectA(jclass(handle_), init, argv);
 
-    java_check_exception(env_);
+    if (java_check_exception(env_)) return T();
 
     return T(env_, result);
   }
@@ -2635,9 +2207,9 @@ struct java_class_t : java_object_t<"java/lang/Class"> {
     return java_field_t<N, U>(java_field_base_t(env_, jclass(handle_), id));
   }
 
-  template <typename U>
+  template <typename U, java__c_string S>
   auto
-  get_field(std::string name) const {
+  get_field(const S &name) const {
     return get_field<U>(name.c_str());
   }
 
@@ -2653,9 +2225,9 @@ struct java_class_t : java_object_t<"java/lang/Class"> {
     return java_static_field_t<N, U>(java_field_base_t(env_, jclass(handle_), id));
   }
 
-  template <typename U>
+  template <typename U, java__c_string S>
   auto
-  get_static_field(std::string name) const {
+  get_static_field(const S &name) const {
     return get_static_field<U>(name.c_str());
   }
 
@@ -2671,9 +2243,9 @@ struct java_class_t : java_object_t<"java/lang/Class"> {
     return java_method_t<N, U>(java_method_base_t(env_, jclass(handle_), id));
   }
 
-  template <typename U>
+  template <typename U, java__c_string S>
   auto
-  get_method(std::string name) const {
+  get_method(const S &name) const {
     return get_method<U>(name.c_str());
   }
 
@@ -2689,9 +2261,9 @@ struct java_class_t : java_object_t<"java/lang/Class"> {
     return java_static_method_t<U>(java_method_base_t(env_, jclass(handle_), id));
   }
 
-  template <typename U>
+  template <typename U, java__c_string S>
   auto
-  get_static_method(std::string name) const {
+  get_static_method(const S &name) const {
     return get_static_method<U>(name.c_str());
   }
 
@@ -2710,13 +2282,13 @@ struct java_class_t : java_object_t<"java/lang/Class"> {
   template <typename... A>
   void
   apply(const java_static_method_t<void(A...)> &method, A... args) const {
-    method(*this, std::move(args)...);
+    method(java__move(args)...);
   }
 
   template <typename R, typename... A>
   R
   apply(const java_static_method_t<R(A...)> &method, A... args) const {
-    return method(*this, std::move(args)...);
+    return method(java__move(args)...);
   }
 
   template <java_native_method... M>
@@ -2759,22 +2331,18 @@ struct java_class_loader_t : java_object_t<"java/lang/ClassLoader"> {
     return java_class_t<N, T>(env_, load_class(*this, class_name));
   }
 
-  template <java_class_name_t N, typename T = java_object_t<N>>
+  template <java_class_name_t N, typename T = java_object_t<N>, java__c_string S>
   auto
-  load_class(const std::string &class_name) {
+  load_class(const S &class_name) {
     return load_class<N, T>(class_name.c_str());
   }
 
   template <java_class_name_t N, typename T = java_object_t<N>>
   auto
   load_class() {
-    auto class_name = std::string(N);
+    constexpr auto class_name = java__binary_name(N);
 
-    for (auto &c : class_name) {
-      if (c == '/') c = '.';
-    }
-
-    return load_class<N, T>(class_name);
+    return load_class<N, T>(class_name.c_str());
   }
 };
 

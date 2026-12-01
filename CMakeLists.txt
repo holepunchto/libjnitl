@@ -2,50 +2,33 @@ cmake_minimum_required(VERSION 4.0)
 
 find_package(cmake-fetch REQUIRED PATHS node_modules/cmake-fetch)
 find_package(cmake-java REQUIRED PATHS node_modules/cmake-java)
+find_package(cmake-prelude REQUIRED PATHS node_modules/cmake-prelude)
+find_package(cmake-test REQUIRED PATHS node_modules/cmake-test)
 
-project(jnitl C CXX)
+project(jnitl LANGUAGES C CXX VERSION 0.0.0)
 
 use_java()
 
-add_library(jnitl INTERFACE)
-
-set_target_properties(
+add_library_targets(
   jnitl
-  PROPERTIES
-  C_STANDARD 11
-  CXX_STANDARD 20
-  CXX_SCAN_FOR_MODULES OFF
-  POSITION_INDEPENDENT_CODE ON
-)
-
-target_sources(
-  jnitl
-  INTERFACE
+  HEADERS
     include/jnitl.h
-)
-
-target_include_directories(
-  jnitl
-  INTERFACE
-    include
-)
-
-target_link_libraries(
-  jnitl
-  INTERFACE
+    include/jnitl/std.h
+  FEATURES
+    cxx_std_20
+  LINK
     JNI::JNI
+  DEPENDENCIES
+    JNI
+  SOURCES NONE
 )
 
 if(ANDROID AND TARGET JNI::NativeHelper)
   target_link_libraries(
-    jnitl
+    jnitl_headers
     INTERFACE
       JNI::NativeHelper
   )
 endif()
 
-if(PROJECT_IS_TOP_LEVEL)
-  enable_testing()
-
-  add_subdirectory(test)
-endif()
+add_test_subdirectory(test)

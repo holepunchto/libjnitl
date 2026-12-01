@@ -1,5 +1,5 @@
 #include <assert.h>
-#include <jnitl.h>
+#include <jnitl/std.h>
 #include <stdexcept>
 #include <stdlib.h>
 #include <string.h>
