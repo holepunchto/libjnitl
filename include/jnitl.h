@@ -920,11 +920,11 @@ struct java_array_t<T> : java_object_t<"java/lang/Object"> {
     return reinterpret_cast<T *>(elements_);
   }
 
-  T &operator[](size_t idx) {
+  T &operator[](ptrdiff_t idx) {
     return static_cast<T *>(*this)[idx];
   }
 
-  const T &operator[](size_t idx) const {
+  const T &operator[](ptrdiff_t idx) const {
     return static_cast<T *>(*this)[idx];
   }
 
@@ -1093,12 +1093,12 @@ struct java_byte_buffer_t : java_object_t<"java/nio/ByteBuffer"> {
   }
 
   uint8_t &
-  operator[](size_t i) {
+  operator[](ptrdiff_t i) {
     return reinterpret_cast<uint8_t *>(data_)[i];
   }
 
   const uint8_t
-  operator[](size_t i) const {
+  operator[](ptrdiff_t i) const {
     return reinterpret_cast<uint8_t *>(data_)[i];
   }
 
