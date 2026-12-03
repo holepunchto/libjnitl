@@ -26,7 +26,7 @@ main() {
 
   try {
     call();
-  } catch (const java_exception_t &error) {
+  } catch (const std::invalid_argument &error) {
     caught = true;
 
     assert(strstr(error.what(), "NoSuchMethodError") != nullptr);

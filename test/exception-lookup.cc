@@ -12,7 +12,7 @@ main() {
 
   try {
     java_class_t<"does/not/Exist"> missing(env);
-  } catch (const java_exception_t &error) {
+  } catch (const std::runtime_error &error) {
     caught = true;
 
     assert(strstr(error.what(), "NoClassDefFoundError") != nullptr);
@@ -27,7 +27,7 @@ main() {
 
   try {
     integer_class.get_static_method<void()>("doesNotExist");
-  } catch (const java_exception_t &error) {
+  } catch (const std::invalid_argument &error) {
     caught = true;
 
     assert(strstr(error.what(), "NoSuchMethodError") != nullptr);
@@ -40,7 +40,7 @@ main() {
 
   try {
     integer_class.get_field<int>("doesNotExist");
-  } catch (const java_exception_t &error) {
+  } catch (const std::invalid_argument &error) {
     caught = true;
 
     assert(strstr(error.what(), "NoSuchFieldError") != nullptr);
