@@ -20,6 +20,8 @@ set(tests
   native-method-lookup-exception.cc
   native-method-round-trip.cc
   null-string.cc
+  object-convert.cc
+  optional.cc
   static-method-short.cc
   string-nul.cc
   vm-std.cc

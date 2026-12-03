@@ -198,6 +198,9 @@ struct java_object_t : java_value_t {
 
   java_object_t(const java_object_t &that) : java_object_t(that.env_, that.handle_) {}
 
+  template <java_class_name_t M>
+  explicit java_object_t(const java_object_t<M> &that) : java_object_t(that.env_, that.handle_) {}
+
   java_object_t &
   operator=(java_object_t that) {
     swap(that);
@@ -245,6 +248,9 @@ struct java_object_t : java_value_t {
   }
 
 private:
+  template <java_class_name_t>
+  friend struct java_object_t;
+
   template <typename>
   friend struct java_local_ref_t;
 
@@ -417,10 +423,8 @@ java_describe_throwable(JNIEnv *env, jthrowable error) {
   return description;
 }
 
-struct java_exception_t : std::runtime_error {
-  java_exception_t(JNIEnv *env, jthrowable error)
-      : std::runtime_error(java_describe_throwable(env, error)),
-        error_(env->NewGlobalRef(error), java_global_ref_deleter_t(env)) {}
+struct java_exception_t {
+  java_exception_t(JNIEnv *env, jthrowable error) : error_(env->NewGlobalRef(error), java_global_ref_deleter_t(env)) {}
 
   operator jthrowable() const {
     return reinterpret_cast<jthrowable>(error_.get());
@@ -442,6 +446,59 @@ struct java_exception_t : std::runtime_error {
 private:
   std::shared_ptr<std::remove_pointer_t<jobject>> error_;
 };
+
+template <typename E>
+struct java__exception_t : E, java_exception_t {
+  java__exception_t(JNIEnv *env, jthrowable error)
+      : E(java_describe_throwable(env, error)),
+        java_exception_t(env, error) {}
+};
+
+static inline bool
+java__is_instance_of(JNIEnv *env, jthrowable error, const char *class_name) {
+  auto clazz = env->FindClass(class_name);
+
+  if (clazz == nullptr) {
+    env->ExceptionClear();
+
+    return false;
+  }
+
+  auto result = env->IsInstanceOf(error, clazz);
+
+  env->DeleteLocalRef(clazz);
+
+  return result == JNI_TRUE;
+}
+
+template <typename E>
+[[noreturn]] static inline void
+java__throw_java_exception(JNIEnv *env, jthrowable error) {
+  auto exception = java__exception_t<E>(env, error);
+
+  env->DeleteLocalRef(error);
+
+  throw exception;
+}
+
+[[noreturn]] static inline void
+java__throw_java_exception(JNIEnv *env, jthrowable error) {
+  if (
+    java__is_instance_of(env, error, "java/lang/IllegalArgumentException") ||
+    java__is_instance_of(env, error, "java/lang/NullPointerException") ||
+    java__is_instance_of(env, error, "java/lang/ClassCastException") ||
+    java__is_instance_of(env, error, "java/lang/NoSuchFieldError") ||
+    java__is_instance_of(env, error, "java/lang/NoSuchMethodError")
+  ) {
+    java__throw_java_exception<std::invalid_argument>(env, error);
+  }
+
+  if (java__is_instance_of(env, error, "java/lang/IndexOutOfBoundsException")) {
+    java__throw_java_exception<std::out_of_range>(env, error);
+  }
+
+  java__throw_java_exception<std::runtime_error>(env, error);
+}
 
 struct java_native_exception_t {
   jweak error;
@@ -555,11 +612,7 @@ java_check_exception(JNIEnv *env) {
     std::rethrow_exception(native_exception);
   }
 
-  auto exception = java_exception_t(env, error);
-
-  env->DeleteLocalRef(error);
-
-  throw exception;
+  java__throw_java_exception(env, error);
 #else
   return true;
 #endif

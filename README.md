@@ -83,6 +83,12 @@ using java_uuid_t = java_object_t<"java/util/UUID">;
 
 A `java_object_t<N>` is a thin wrapper around a `jobject` and is as cheap to copy as the pointer itself. Like the `jobject` it wraps, it is only valid as long as its reference is. To control the lifetime of the reference, use one of the reference types below.
 
+An object of one class can be converted explicitly to an object of another, such as to pass a `String` where a `CharSequence` is expected. The conversion is not checked, so the object must be an instance of the class it is converted to:
+
+```cpp
+auto text = java_object_t<"java/lang/CharSequence">(string);
+```
+
 ##### `java_class_t<N, java_object_t<N>> java_object_t<N>.get_class()`
 
 Get the class of the object.
@@ -234,7 +240,15 @@ Check for a pending Java exception. When exceptions are enabled, a pending excep
 
 #### `java_exception_t`
 
-A Java exception thrown as a C++ exception, which derives from `std::runtime_error` with the result of `toString()` as its message. It holds a global reference to the Java exception, which may be released on any thread. Only available when exceptions are enabled.
+A Java exception thrown as a C++ exception. It holds a global reference to the Java exception, which may be released on any thread. Only available when exceptions are enabled.
+
+The exception that is thrown also derives from a standard exception, chosen by the class of the Java exception, with the result of `toString()` as its message. A subclass is mapped as its superclass is, so a `NumberFormatException` is thrown as a `std::invalid_argument`:
+
+| Java exception                                                                                                    | C++ exception           |
+| ----------------------------------------------------------------------------------------------------------------- | ----------------------- |
+| `IllegalArgumentException`, `NullPointerException`, `ClassCastException`, `NoSuchFieldError`, `NoSuchMethodError` | `std::invalid_argument` |
+| `IndexOutOfBoundsException`                                                                                       | `std::out_of_range`     |
+| Any other exception                                                                                               | `std::runtime_error`    |
 
 ```cpp
 try {
@@ -397,6 +411,10 @@ A `String` in Java represented as a C++ string. Requires `<jnitl/std.h>`.
 
 > [!NOTE]
 > Marshalling a string that contains a `NULL` character, or unmarshalling `null`, fails with `std::invalid_argument`, or with a pending `IllegalArgumentException` when exceptions are disabled.
+
+#### `std::optional<T>`
+
+Either `null` or a value of type `T` in Java, where `T` is a reference type such as `std::string` or `java_object_t<N>`. Requires `<jnitl/std.h>`.
 
 #### `std::vector<T>`, `std::array<T, N>`
 

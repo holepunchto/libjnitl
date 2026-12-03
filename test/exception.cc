@@ -16,7 +16,7 @@ main() {
 
   try {
     parse_int("not a number");
-  } catch (const java_exception_t &error) {
+  } catch (const std::invalid_argument &error) {
     caught = true;
 
     assert(strstr(error.what(), "NumberFormatException") != nullptr);
@@ -26,4 +26,19 @@ main() {
   assert(jenv->ExceptionCheck() == JNI_FALSE);
 
   assert(parse_int("42") == 42);
+
+  auto char_at = java_class_t<"java/lang/String">(env).get_method<char16_t(int)>("charAt");
+
+  caught = false;
+
+  try {
+    char_at(java_string_t(env, "abc"), 3);
+  } catch (const std::out_of_range &error) {
+    caught = true;
+
+    assert(strstr(error.what(), "StringIndexOutOfBoundsException") != nullptr);
+  }
+
+  assert(caught);
+  assert(jenv->ExceptionCheck() == JNI_FALSE);
 }

@@ -132,3 +132,26 @@ struct java_type_info_t<std::string> {
     return result;
   }
 };
+
+template <typename T>
+struct java_type_info_t<std::optional<T>> {
+  static_assert(java_is_same<typename java_type_info_t<T>::type, jobject>, "Only a reference type can be optional");
+
+  using type = jobject;
+
+  static constexpr java_string_literal_t signature = java_type_info_t<T>::signature;
+
+  static jobject
+  marshall(JNIEnv *env, const std::optional<T> &value) {
+    if (!value) return nullptr;
+
+    return java_type_info_t<T>::marshall(env, *value);
+  }
+
+  static std::optional<T>
+  unmarshall(JNIEnv *env, const jobject &value) {
+    if (value == nullptr) return std::nullopt;
+
+    return java_type_info_t<T>::unmarshall(env, value);
+  }
+};
